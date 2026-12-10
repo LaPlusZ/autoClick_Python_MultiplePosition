@@ -1,4 +1,7 @@
 import copy
+import ctypes
+import math
+import sys
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 import keyboard
@@ -7,12 +10,24 @@ import keyboard
 import preset_manager
 from clicker_core import ClickerThread
 
+
+def enable_dpi_awareness():
+    """Enable Windows DPI awareness before creating the Tk root window."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
 class AutoClickerApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Auto Clicker")
-        self.root.geometry("450x405")
-        self.root.resizable(False, False)
+        self.root.resizable(True, True)
         self.root.configure(bg="#F1F1F1")
 
         # Application State
@@ -31,6 +46,8 @@ class AutoClickerApp:
         self.create_position_frame()
         self.create_control_frame()
         self.create_status_bar()
+        self.root.update_idletasks()
+        self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
 
         # Bind right-click menu
         self.listbox.bind("<Button-3>", self.on_right_click)
@@ -232,14 +249,26 @@ class AutoClickerApp:
 
     def get_interval(self):
         try:
-            h = float(self.hours_var.get())
-            m = float(self.mins_var.get())
-            s = float(self.secs_var.get())
-            ms = float(self.milliseconds_var.get())
-            return (h * 3600) + (m * 60) + s + (ms / 1000)
+            values = [
+                float(self.hours_var.get()),
+                float(self.mins_var.get()),
+                float(self.secs_var.get()),
+                float(self.milliseconds_var.get()),
+            ]
         except ValueError:
             self.update_status("Error: Invalid interval value.")
-            return 0.3 # Default to 300ms
+            return None
+
+        if any((not math.isfinite(v) or v < 0) for v in values):
+            self.update_status("Error: Invalid interval value.")
+            return None
+
+        h, m, s, ms = values
+        total = (h * 3600) + (m * 60) + s + (ms / 1000)
+        if not math.isfinite(total):
+            self.update_status("Error: Invalid interval value.")
+            return None
+        return total
 
     # --- Position Management ---
     def create_position_frame(self):
@@ -299,7 +328,6 @@ class AutoClickerApp:
         self._modal_open = True
         popup = tk.Toplevel(self.root)
         popup.title("Add Key Press")
-        popup.geometry("250x100")
         popup.transient(self.root)
         popup.grab_set()
 
@@ -356,7 +384,6 @@ class AutoClickerApp:
         self._modal_open = True
         edit_window = tk.Toplevel(self.root)
         edit_window.title("Edit Action")
-        edit_window.geometry("250x150")
         edit_window.transient(self.root)
         edit_window.grab_set()
 
@@ -484,6 +511,8 @@ class AutoClickerApp:
             return
 
         interval = self.get_interval()
+        if interval is None:
+            return
         if interval <= 0:
             self.update_status("Interval must be positive.")
             return
@@ -570,6 +599,7 @@ class AutoClickerApp:
 
 
 if __name__ == "__main__":
+    enable_dpi_awareness()
     root = tk.Tk()
     app = AutoClickerApp(root)
     root.mainloop()

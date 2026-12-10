@@ -5,6 +5,7 @@ import sys
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 import keyboard
+import pyautogui
 
 # Import our separated modules
 import preset_manager
@@ -38,6 +39,7 @@ class AutoClickerApp:
         self._stopping_thread = None
         self._worker_error = None
         self._modal_open = False
+        self._active_dialog = None
         self.interval_entries = []
 
         # Build the GUI
@@ -49,8 +51,9 @@ class AutoClickerApp:
         self.root.update_idletasks()
         self.root.minsize(self.root.winfo_reqwidth(), self.root.winfo_reqheight())
 
-        # Bind right-click menu
+        # Bind right-click menu & window close cleanup
         self.listbox.bind("<Button-3>", self.on_right_click)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         # Setup Hotkeys (marshaled onto the Tk main thread)
         keyboard.add_hotkey("F6", self._on_f6_hotkey)
@@ -101,7 +104,7 @@ class AutoClickerApp:
         preset_frame.pack(fill="x", padx=10, pady=(10, 5))
 
         self.current_preset_var = tk.StringVar(self.root)
-        self.current_preset_var.trace("w", self.on_preset_select)
+        self.current_preset_var.trace_add("write", self.on_preset_select)
 
         self.preset_menu = tk.OptionMenu(preset_frame, self.current_preset_var, "")
         self.preset_menu.config(width=19)
@@ -120,7 +123,7 @@ class AutoClickerApp:
         self.update_preset_menu()
         
         if self.presets:
-            first_preset_name = list(self.presets.keys())[0]
+            first_preset_name = sorted(self.presets.keys())[0]
             self.current_preset_var.set(first_preset_name)
         else:
             self.current_preset_var.set("")
@@ -184,20 +187,37 @@ class AutoClickerApp:
     def save_preset_as(self):
         if self._is_busy():
             return
-        preset_name = self._show_modal_message(
+        raw_name = self._show_modal_message(
             simpledialog.askstring,
             "Save As",
             "Enter a name for the new preset:",
         )
-        if preset_name:
-            updated_presets = copy.deepcopy(self.presets)
-            updated_presets[preset_name] = copy.deepcopy(self.click_positions)
-            if not self._save_presets_safely(updated_presets):
+        if raw_name is None:
+            return
+        preset_name = raw_name.strip()
+        if not preset_name:
+            self._show_modal_message(
+                messagebox.showwarning,
+                "Warning",
+                "Preset name cannot be empty.",
+            )
+            return
+        if preset_name in self.presets:
+            confirmed = self._show_modal_message(
+                messagebox.askyesno,
+                "Confirm Overwrite",
+                f"Preset '{preset_name}' already exists. Overwrite it?",
+            )
+            if not confirmed:
                 return
-            self.presets = updated_presets
-            self.update_preset_menu()
-            self.current_preset_var.set(preset_name)
-            self.update_status(f"Preset '{preset_name}' created.")
+        updated_presets = copy.deepcopy(self.presets)
+        updated_presets[preset_name] = copy.deepcopy(self.click_positions)
+        if not self._save_presets_safely(updated_presets):
+            return
+        self.presets = updated_presets
+        self.update_preset_menu()
+        self.current_preset_var.set(preset_name)
+        self.update_status(f"Preset '{preset_name}' created.")
 
     def delete_current_preset(self):
         if self._is_busy():
@@ -224,7 +244,7 @@ class AutoClickerApp:
                 return
             self.presets = updated_presets
             self.update_preset_menu()
-            first_preset = list(self.presets.keys())[0]
+            first_preset = sorted(self.presets.keys())[0]
             self.current_preset_var.set(first_preset)
 
     # --- Click Interval ---
@@ -299,12 +319,12 @@ class AutoClickerApp:
                 self.listbox.insert(tk.END, f"Click: {action['x']}, {action['y']}{move_text}")
             elif action["type"] == "keypress":
                 self.listbox.insert(tk.END, f"Key Press: {action['key']}")
+            else:
+                self.listbox.insert(tk.END, f"Unknown action: {action.get('type', 'unknown')}")
 
     def add_current_position(self):
         if self._is_busy():
             return
-        # We need to import pyautogui for this one-off use
-        import pyautogui 
         x, y = pyautogui.position()
         self.click_positions.append({"type": "click", "x": x, "y": y, "move_before_click": True}) # Defaulting 'move' to True
         self.update_listbox()
@@ -321,49 +341,86 @@ class AutoClickerApp:
         except IndexError:
             self._show_modal_message(messagebox.showwarning, "Warning", "Select a position to remove")
 
+    def _validate_keypress_name(self, raw_key):
+        stripped = raw_key.strip()
+        if not stripped:
+            return None, "Key cannot be empty."
+        normalized = stripped.lower()
+        valid_keys = getattr(pyautogui, "KEYBOARD_KEYS", None)
+        if valid_keys is not None:
+            allowed = {str(k).lower() for k in valid_keys}
+            if normalized not in allowed:
+                return None, f"Unsupported key '{stripped}'."
+        return normalized, None
+
+    def _focus_active_dialog(self):
+        if self._active_dialog is None:
+            return False
+        try:
+            if self._active_dialog.winfo_exists():
+                self._active_dialog.lift()
+                self._active_dialog.focus_force()
+                return True
+        except tk.TclError:
+            pass
+        self._active_dialog = None
+        return False
+
     def add_keypress_popup(self):
         if self._is_busy():
+            return
+        if self._focus_active_dialog():
             return
 
         self._modal_open = True
         popup = tk.Toplevel(self.root)
+        self._active_dialog = popup
         popup.title("Add Key Press")
         popup.transient(self.root)
         popup.grab_set()
 
-        def close_popup():
+        def close_popup(*_args):
             self._modal_open = False
+            if self._active_dialog is popup:
+                self._active_dialog = None
             if popup.winfo_exists():
                 popup.destroy()
 
         def on_destroy(event):
             if event.widget is popup:
                 self._modal_open = False
+                if self._active_dialog is popup:
+                    self._active_dialog = None
 
-        def confirm():
-            key = entry.get().strip()
-            if key:
+        def confirm(*_args):
+            key, err = self._validate_keypress_name(entry.get())
+            if err is None:
                 self.click_positions.append({"type": "keypress", "key": key})
                 self.update_listbox()
                 self.update_status(f"Added key press ({key}). Press 'Save' to keep changes.")
                 close_popup()
             else:
-                messagebox.showwarning("Warning", "Enter a valid key!", parent=popup)
+                messagebox.showwarning("Warning", err, parent=popup)
 
         popup.protocol("WM_DELETE_WINDOW", close_popup)
         popup.bind("<Destroy>", on_destroy)
+        popup.bind("<Return>", confirm)
+        popup.bind("<Escape>", close_popup)
 
-        tk.Label(popup, text="Enter key to press:").pack(pady=5)
+        tk.Label(popup, text="Enter key to press:").pack(pady=5, padx=12)
         entry = tk.Entry(popup, width=20)
-        entry.pack(pady=2)
+        entry.pack(pady=2, padx=12)
         entry.focus_set()
         tk.Button(popup, text="Add", command=confirm).pack(pady=5)
 
     def on_right_click(self, event):
-        if self._is_busy():
+        if self._is_busy() or self.listbox.size() == 0:
+            return
+        index = self.listbox.nearest(event.y)
+        bbox = self.listbox.bbox(index)
+        if not bbox or not (bbox[1] <= event.y < bbox[1] + bbox[3]):
             return
         try:
-            index = self.listbox.nearest(event.y)
             self.listbox.selection_clear(0, tk.END)
             self.listbox.selection_set(index)
             self.listbox.activate(index)
@@ -374,6 +431,8 @@ class AutoClickerApp:
     def edit_selected(self):
         if self._is_busy():
             return
+        if self._focus_active_dialog():
+            return
         try:
             index = self.listbox.curselection()[0]
         except IndexError:
@@ -383,20 +442,25 @@ class AutoClickerApp:
         action = copy.deepcopy(self.click_positions[index])
         self._modal_open = True
         edit_window = tk.Toplevel(self.root)
+        self._active_dialog = edit_window
         edit_window.title("Edit Action")
         edit_window.transient(self.root)
         edit_window.grab_set()
 
-        def close_edit_window():
+        def close_edit_window(*_args):
             self._modal_open = False
+            if self._active_dialog is edit_window:
+                self._active_dialog = None
             if edit_window.winfo_exists():
                 edit_window.destroy()
 
         def on_destroy(event):
             if event.widget is edit_window:
                 self._modal_open = False
+                if self._active_dialog is edit_window:
+                    self._active_dialog = None
 
-        def save_changes():
+        def save_changes(*_args):
             try:
                 if action["type"] == "click":
                     new_x = int(x_entry.get())
@@ -404,9 +468,9 @@ class AutoClickerApp:
                     move = move_var_edit.get()
                     action.update({"x": new_x, "y": new_y, "move_before_click": move})
                 elif action["type"] == "keypress":
-                    new_key = key_entry.get().strip()
-                    if not new_key:
-                        messagebox.showerror("Invalid", "Key cannot be empty.", parent=edit_window)
+                    new_key, err = self._validate_keypress_name(key_entry.get())
+                    if err is not None:
+                        messagebox.showerror("Invalid", err, parent=edit_window)
                         return
                     action["key"] = new_key
                 
@@ -420,26 +484,30 @@ class AutoClickerApp:
 
         edit_window.protocol("WM_DELETE_WINDOW", close_edit_window)
         edit_window.bind("<Destroy>", on_destroy)
+        edit_window.bind("<Return>", save_changes)
+        edit_window.bind("<Escape>", close_edit_window)
 
         if action["type"] == "click":
-            tk.Label(edit_window, text="X:").pack()
+            tk.Label(edit_window, text="X:").pack(padx=12)
             x_entry = tk.Entry(edit_window)
             x_entry.insert(0, str(action["x"]))
-            x_entry.pack()
+            x_entry.pack(padx=12)
+            x_entry.focus_set()
 
-            tk.Label(edit_window, text="Y:").pack()
+            tk.Label(edit_window, text="Y:").pack(padx=12)
             y_entry = tk.Entry(edit_window)
             y_entry.insert(0, str(action["y"]))
-            y_entry.pack()
+            y_entry.pack(padx=12)
 
             move_var_edit = tk.BooleanVar(value=action.get("move_before_click", False))
-            tk.Checkbutton(edit_window, text="Move Before Click", variable=move_var_edit).pack()
+            tk.Checkbutton(edit_window, text="Move Before Click", variable=move_var_edit).pack(padx=12)
         
         elif action["type"] == "keypress":
-            tk.Label(edit_window, text="Key:").pack()
+            tk.Label(edit_window, text="Key:").pack(padx=12)
             key_entry = tk.Entry(edit_window)
             key_entry.insert(0, action["key"])
-            key_entry.pack()
+            key_entry.pack(padx=12)
+            key_entry.focus_set()
 
         tk.Button(edit_window, text="Save", command=save_changes).pack(pady=10)
 
@@ -596,6 +664,24 @@ class AutoClickerApp:
         self._set_editing_enabled(True)
         if self._worker_error is None:
             self.update_status("Stopped")
+
+    def on_close(self):
+        thread = self.clicker_thread or self._stopping_thread
+        self._stopping = True
+        self.clicker_thread = None
+        self._stopping_thread = None
+        if thread is not None:
+            try:
+                thread.stop()
+            except Exception:
+                pass
+            if thread.is_alive():
+                thread.join(timeout=1.0)
+        try:
+            keyboard.unhook_all_hotkeys()
+        except Exception:
+            pass
+        self.root.destroy()
 
 
 if __name__ == "__main__":

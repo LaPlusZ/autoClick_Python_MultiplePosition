@@ -36,17 +36,26 @@ def make_input_stubs():
     """Create fresh stub modules for keyboard, pyautogui, and pydirectinput."""
     calls = {
         "hotkeys": {},
+        "removed_hotkeys": [],
         "unhook_count": 0,
         "moves": [],
         "presses": [],
+        "hotkey_presses": [],
         "direct_moves": [],
         "rels": [],
         "mouse_downs": 0,
         "mouse_ups": 0,
+        "mouse_down_calls": [],
+        "mouse_up_calls": [],
     }
 
     def add_hotkey(key, callback):
         calls["hotkeys"][key] = callback
+        return key
+
+    def remove_hotkey(handle):
+        calls["removed_hotkeys"].append(handle)
+        calls["hotkeys"].pop(handle, None)
 
     def unhook_all_hotkeys():
         calls["unhook_count"] += 1
@@ -58,20 +67,26 @@ def make_input_stubs():
     def press(key):
         calls["presses"].append(key)
 
+    def hotkey(*keys):
+        calls["hotkey_presses"].append(keys)
+
     def direct_move_to(x, y):
         calls["direct_moves"].append((x, y))
 
     def move_rel(dx, dy):
         calls["rels"].append((dx, dy))
 
-    def mouse_down():
+    def mouse_down(*args, **kwargs):
         calls["mouse_downs"] += 1
+        calls["mouse_down_calls"].append((args, kwargs))
 
-    def mouse_up():
+    def mouse_up(*args, **kwargs):
         calls["mouse_ups"] += 1
+        calls["mouse_up_calls"].append((args, kwargs))
 
     keyboard_stub = SimpleNamespace(
         add_hotkey=add_hotkey,
+        remove_hotkey=remove_hotkey,
         unhook_all_hotkeys=unhook_all_hotkeys,
     )
     pyautogui_stub = SimpleNamespace(
@@ -82,6 +97,7 @@ def make_input_stubs():
         size=lambda: (1920, 1080),
         moveTo=move_to,
         press=press,
+        hotkey=hotkey,
     )
     pydirectinput_stub = SimpleNamespace(
         PAUSE=0.1,

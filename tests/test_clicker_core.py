@@ -186,3 +186,139 @@ def test_stop_checked_right_before_mouse_down(input_stubs):
     assert calls["moves"] == [(50, 60, 0.0)]
     assert calls["mouse_downs"] == 0
     assert calls["mouse_ups"] == 0
+
+
+@pytest.mark.parametrize("bad_max_loops", [-1, True, False, 1.5, "3"])
+def test_invalid_max_loops_raises_value_error(input_stubs, bad_max_loops):
+    ClickerThread = input_stubs.clicker_core.ClickerThread
+    with pytest.raises(ValueError):
+        ClickerThread([{"type": "keypress", "key": "a"}], 0.1, max_loops=bad_max_loops)
+
+
+@pytest.mark.parametrize("bad_val", [-0.1, float("nan"), float("inf"), True, "1"])
+def test_invalid_start_delay_and_jitter_raise_value_error(input_stubs, bad_val):
+    ClickerThread = input_stubs.clicker_core.ClickerThread
+    with pytest.raises(ValueError):
+        ClickerThread([{"type": "keypress", "key": "a"}], 0.1, start_delay=bad_val)
+    with pytest.raises(ValueError):
+        ClickerThread([{"type": "keypress", "key": "a"}], 0.1, jitter=bad_val)
+
+
+def test_max_loops_start_delay_and_on_action_callback(input_stubs, monkeypatch):
+    ClickerThread = input_stubs.clicker_core.ClickerThread
+    calls = input_stubs.calls
+    seen_indices = []
+    waits = []
+
+    def bad_then_good_on_action(idx):
+        seen_indices.append(idx)
+        if idx == 1:
+            raise RuntimeError("observer error")
+
+    thread = ClickerThread(
+        [
+            {"type": "keypress", "key": "a"},
+            {"type": "keypress", "key": "b"},
+        ],
+        0.05,
+        max_loops=2,
+        start_delay=0.25,
+        on_action=bad_then_good_on_action,
+    )
+    monkeypatch.setattr(thread._stop_event, "wait", lambda t: waits.append(t) or False)
+    thread.run()
+
+    assert thread.completed_loops == 2
+    assert seen_indices == [0, 1, 0, 1]
+    assert calls["presses"] == ["a", "b", "a", "b"]
+    assert waits[0] == 0.25
+
+    # max_loops=0 is treated as None (infinite until stopped)
+    inf_thread = ClickerThread([{"type": "keypress", "key": "a"}], 0.05, max_loops=0)
+    assert inf_thread.max_loops is None
+
+
+def test_multi_click_button_hold_and_finally_releases_active_button(input_stubs, monkeypatch):
+    ClickerThread = input_stubs.clicker_core.ClickerThread
+    pd = input_stubs.pydirectinput
+    calls = input_stubs.calls
+    waits = []
+
+    # Left click uses 0-arg mouseDown/mouseUp; right click uses button="right"
+    thread = ClickerThread(
+        [
+            {"type": "click", "x": 10, "y": 20, "button": "left", "clicks": 1},
+            {
+                "type": "click",
+                "x": 30,
+                "y": 40,
+                "button": "right",
+                "clicks": 2,
+                "hold_duration": 0.03,
+            },
+        ],
+        0.05,
+        max_loops=1,
+    )
+    monkeypatch.setattr(thread._stop_event, "wait", lambda t: waits.append(t) or False)
+    thread.run()
+
+    assert calls["mouse_down_calls"] == [
+        ((), {}),
+        ((), {"button": "right"}),
+        ((), {"button": "right"}),
+    ]
+    assert calls["mouse_up_calls"] == [
+        ((), {}),
+        ((), {"button": "right"}),
+        ((), {"button": "right"}),
+    ]
+    assert waits.count(0.03) == 2
+
+    # If mouseUp raises while right button is down, finally releases button="right"
+    released = []
+    errors = []
+
+    def up_fail_once(*args, **kwargs):
+        released.append((args, kwargs))
+        if len(released) == 1:
+            raise RuntimeError("release fail")
+
+    pd.mouseUp = up_fail_once
+    err_thread = ClickerThread(
+        [{"type": "click", "x": 1, "y": 2, "button": "right"}],
+        0.05,
+        on_error=errors.append,
+        max_loops=1,
+    )
+    err_thread.run()
+
+    assert released == [((), {"button": "right"}), ((), {"button": "right"})]
+    assert len(errors) == 1
+
+
+def test_keypress_combo_and_delay_action_and_delay_after_jitter(input_stubs, monkeypatch):
+    clicker_core = input_stubs.clicker_core
+    calls = input_stubs.calls
+    waits = []
+
+    monkeypatch.setattr(clicker_core.random, "uniform", lambda _a, _b: -0.5)
+    thread = clicker_core.ClickerThread(
+        [
+            {"type": "keypress", "key": "ctrl+shift+c", "delay_after": 0.2},
+            {"type": "delay", "duration": 0.75},
+        ],
+        0.1,
+        jitter=0.4,
+        max_loops=1,
+    )
+
+    clock = iter([10.0, 10.0, 11.0])
+    monkeypatch.setattr(clicker_core.time, "perf_counter", lambda: next(clock))
+    monkeypatch.setattr(thread._stop_event, "wait", lambda t: waits.append(t) or False)
+    thread.run()
+
+    assert calls["hotkey_presses"] == [("ctrl", "shift", "c")]
+    # delay_after=0.2 + (-0.5) clamped to 0.0 -> no interval wait; only delay action 0.75s
+    assert waits == [0.75]
+

@@ -1,19 +1,23 @@
 # autoClick_Python_MultiplePosition
 
-A Windows GUI auto-clicker built with Python and Tkinter. Record a sequence of mouse click coordinates and keyboard presses, organize them into named presets, and play them back in a loop at a configurable fixed-rate interval.
+A Windows GUI auto-clicker built with Python and Tkinter. Record a sequence of mouse clicks, keyboard presses/combos, and explicit delays, organize them into named presets with per-preset timing settings, and play them back in a loop.
 
 ## Features
 
-* **Preset Management:** Save, load, overwrite-confirm, and delete named action sequences.
-* **Multiple Action Types:** Combine mouse clicks and keyboard presses in a single sequence.
-* **Move Before Click `(MC)`:** Optionally perform a DirectInput relative mouse wiggle before clicking so games/applications register cursor movement.
-* **Fixed-Rate Interval Timing:** Configure the interval across hours, minutes, seconds, and milliseconds.
-* **Global Hotkeys:**
-    * **Start / Stop (`F6`):** Toggle playback globally (ignored while modal dialogs are open).
-    * **Add Position (`F8`):** Capture the current mouse cursor `(X, Y)` coordinates globally.
-* **Action List Editing:** Right-click an action to edit coordinates, `(MC)` behavior, or key name, or select an action and click **Remove Selected**.
-* **Multi-Threaded Execution:** Clicking runs in a background daemon thread with thread-safe UI marshaling and automatic mouse-button release on stop or error.
-* **Input Backends:** Uses `pyautogui` for virtual-desktop / multi-monitor cursor positioning and keyboard presses (`pyautogui.press`), and `pydirectinput` for DirectInput mouse clicks (`mouseDown`/`mouseUp`) and relative cursor wiggle (`moveRel`).
+* **Preset Management & Import/Export:** Save, load, overwrite-confirm, delete, **Import...**, and **Export...** named action sequences (with optional per-preset settings).
+* **Unsaved Changes Protection:** Window title marks unsaved edits with `*` (`Auto Clicker - <preset>*`) and prompts to Save, Discard, or Cancel before switching presets or closing. Normal **Save** updates non-blockingly via the status bar.
+* **Rich Action Types:**
+    * **Mouse Click:** Configurable `(X, Y)` coordinates, **Move Before Click `(MC)`** DirectInput wiggle, mouse **Button** (`left`, `right`, `middle`), **Clicks** (`1`–`10`), **Hold (s)** duration, and optional per-step **Delay after (s)**.
+    * **Key Press / Combo:** Searchable `pyautogui.KEYBOARD_KEYS` dropdown, **Capture Key** listener, `+`-separated combos (e.g., `ctrl+c` via `pyautogui.hotkey`), and optional **Delay after (s)**.
+    * **Delay:** Explicit **Add Delay** step (`duration > 0` seconds) that pauses playback and resets the fixed-rate timer.
+* **Action List Ergonomics:** Scrollable action list supporting **Move Up** / **Move Down** (`Alt+Up` / `Alt+Down`), **Duplicate**, **Remove Selected** (`Delete`), **Clear All**, double-click to edit, and an expanded right-click context menu (`Edit`, `Duplicate`, `Move Up`, `Move Down`, `Remove`).
+* **Playback Options:** Configure **Click Interval** (`hours`, `mins`, `secs`, `milliseconds`), **Loops (`0=∞`)**, **Start Delay (s)**, **Jitter (s)**, and **Always on top**. Active steps are highlighted during playback, and finite runs report `Completed (N loops)`.
+* **Point Capture & Customizable Hotkeys:**
+    * Live `Cursor: (X, Y)` readout.
+    * **Pick (3s)** countdown capture so you can position your cursor before recording.
+    * **Hotkeys...** dialog to customize global **Start / Stop** (default `F6`) and **Add Position** (default `F8`) hotkeys (ignored while modal dialogs are open).
+* **Multi-Threaded Execution:** Clicking runs in a background daemon thread with thread-safe UI marshaling and automatic release of any held mouse button on stop or error.
+* **Input Backends:** Uses `pyautogui` for virtual-desktop / multi-monitor cursor positioning and keyboard presses/combos (`press` / `hotkey`), and `pydirectinput` for DirectInput mouse clicks (`mouseDown`/`mouseUp`) and relative cursor wiggle (`moveRel`).
 
 ## Platform & Permission Caveats
 
@@ -51,20 +55,22 @@ A Windows GUI auto-clicker built with Python and Tkinter. Record a sequence of m
 
 ## Usage Notes
 
-1. **Adding Actions:**
-   * **Mouse Clicks:** Hover your mouse over the target location and press **F8** to append a click action with **Move Before Click `(MC)`** enabled by default. Note: clicking the **"Add Pos (F8)"** button with your mouse captures the button's own coordinates.
-   * **Key Presses:** Click **"Add Key"** and enter a valid `pyautogui.KEYBOARD_KEYS` name (for example, `e`, `space`, `enter`, `f1`, `tab`; normalized to lowercase and validated on entry).
-   * **Editing Actions:** Right-click any item in the list and choose **Edit** to adjust `(X, Y)` coordinates, toggle **Move Before Click**, or change the key name.
+1. **Adding & Editing Actions:**
+   * **Mouse Clicks:** Hover your mouse over the target location and press **F8** (or click **Pick (3s)** and move to the target during the 3-second countdown) to append a click action with **Move Before Click `(MC)`** enabled by default. Note: clicking the **"Add Pos (F8)"** button directly captures the button's own coordinates.
+   * **Key Presses & Combos:** Click **Add Key**, pick from the `pyautogui.KEYBOARD_KEYS` dropdown, click **Capture Key** to detect a key, or type a `+`-separated combo (e.g., `ctrl+c`; normalized to lowercase and validated per key segment), with an optional **Delay after (s)**.
+   * **Explicit Delays:** Click **Add Delay** to insert a standalone pause (`> 0` seconds) between steps.
+   * **Editing & Reordering:** Double-click or right-click any item to **Edit** all action fields (button, click count, hold duration, per-step delay, `(MC)`, key/combo, or delay duration), **Duplicate**, **Move Up** (`Alt+Up`), **Move Down** (`Alt+Down`), or **Remove** (`Delete`).
 
-2. **Presets & Persistence:**
+2. **Presets, Settings & Persistence:**
    * Presets are stored as UTF-8 JSON via atomic writes in `%APPDATA%\AutoClicker\presets.json` (with `~/.auto_clicker/presets.json` as a non-Windows fallback).
+   * Per-preset **Click Interval** (`hours`, `mins`, `secs`, `milliseconds`) and **Playback Options** (`max_loops`, `start_delay`, `jitter`) are stored atomically in the sibling file `%APPDATA%\AutoClicker\preset_settings.json`.
    * If no presets file exists yet, the app automatically migrates a local `presets.json` (leaving the original in place) or legacy `positions.json` (validated and saved before removing the legacy file) from the current working directory. If none exist, a `"default"` preset is created.
    * Corrupt or unreadable preset files are backed up beside the original as `*.corrupt.<YYYYMMDD_HHMMSS>.bak` and surfaced via a warning rather than being silently overwritten.
-   * **Note:** Presets store action lists only; the **Click Interval** setting is global across presets and defaults to `300` milliseconds on launch.
+   * Use **Import...** / **Export...** to share or load single-preset JSON files (supports both `{name, actions, settings}` exports and plain action-list JSON arrays).
 
 3. **Interval & Playback:**
-   * **Click Interval** uses fixed-rate pacing (`next_time += interval`, clamped if an action overruns so missed ticks do not burst-catch up). Changes take effect the next time you press **Start (F6)**.
-   * Editing controls are locked while clicking or stopping is in progress. Press **F6** or click **Stop (F6)** at any time to stop playback.
+   * **Click Interval** uses fixed-rate pacing (`next_time += interval`, clamped if an action overruns so missed ticks do not burst-catch up). Per-step **Delay after (s)** overrides the global interval for that step, and **Jitter (s)** adds a uniform random offset in `[-jitter, +jitter]` clamped to `>= 0`.
+   * Editing controls are locked while clicking or stopping is in progress, so changes take effect on the next **Start**. Press your Start/Stop hotkey (default **F6**) or click **Stop** at any time to stop playback.
    * When run directly as `__main__`, unhandled exceptions and worker errors are written to `%APPDATA%\AutoClicker\autoclicker.log`.
 
 ## Running Tests
@@ -93,4 +99,4 @@ This repository includes [auto_clicker.spec](auto_clicker.spec) for bundling `ap
 3. **Locate your executable:**
    The bundled executable is created at `dist\AutoClicker.exe`.
 
-> **Tip (Elevated Targets):** `auto_clicker.spec` defaults to `uac_admin=False`. If you need the packaged `.exe` to send clicks or capture `F6`/`F8` hotkeys inside Administrator-elevated games or tools, either run `AutoClicker.exe` as Administrator or set `uac_admin=True` in `auto_clicker.spec` before building. Because the build runs windowed (`console=False`), check `%APPDATA%\AutoClicker\autoclicker.log` if an unexpected error occurs.
+> **Tip (Elevated Targets):** `auto_clicker.spec` defaults to `uac_admin=False`. If you need the packaged `.exe` to send clicks or capture global hotkeys inside Administrator-elevated games or tools, either run `AutoClicker.exe` as Administrator or set `uac_admin=True` in `auto_clicker.spec` before building. Because the build runs windowed (`console=False`), check `%APPDATA%\AutoClicker\autoclicker.log` if an unexpected error occurs.

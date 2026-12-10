@@ -1,14 +1,26 @@
+import gc
 import importlib
+import json
 import logging
 import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import ttk
 from types import SimpleNamespace
 
 import pytest
 
 import preset_manager
+
+
+def _find_widgets(parent, widget_type):
+    found = []
+    for child in parent.winfo_children():
+        if isinstance(child, widget_type):
+            found.append(child)
+        found.extend(_find_widgets(child, widget_type))
+    return found
 
 
 @pytest.fixture
@@ -21,10 +33,19 @@ def app_ctx(input_stubs, tmp_path, monkeypatch):
 
     app_mod = importlib.reload(app_mod)
 
-    try:
-        root = tk.Tk()
-    except tk.TclError as exc:
-        pytest.skip(f"Tkinter display unavailable: {exc}")
+    root = None
+    last_exc = None
+    for attempt in range(2):
+        try:
+            root = tk.Tk()
+            break
+        except tk.TclError as exc:
+            last_exc = exc
+            gc.collect()
+            if attempt == 0:
+                time.sleep(0.05)
+    if root is None:
+        pytest.skip(f"Tkinter display unavailable: {last_exc}")
 
     root.withdraw()
     instance = app_mod.AutoClickerApp(root)
@@ -40,9 +61,11 @@ def app_ctx(input_stubs, tmp_path, monkeypatch):
     finally:
         try:
             if root.winfo_exists():
-                instance.on_close()
+                root.update_idletasks()
+                instance.on_close(confirm=False)
         except tk.TclError:
             pass
+        gc.collect()
 
 
 def test_hotkeys_marshaled_via_root_after_and_modal_gating(app_ctx, monkeypatch):
@@ -63,8 +86,7 @@ def test_hotkeys_marshaled_via_root_after_and_modal_gating(app_ctx, monkeypatch)
     monkeypatch.setattr(root, "after", spy_after)
 
     hotkeys["F8"]()
-    assert len(after_calls) == 1
-    assert after_calls[0][0] == 0
+    assert any(delay == 0 for delay, _ in after_calls)
 
     root.update()
     assert len(app.click_positions) == 1
@@ -83,9 +105,8 @@ def test_hotkeys_marshaled_via_root_after_and_modal_gating(app_ctx, monkeypatch)
     assert started == [True]
 
 
-def test_deepcopy_preset_isolation(app_ctx, monkeypatch):
+def test_deepcopy_preset_isolation(app_ctx):
     app = app_ctx.app
-    monkeypatch.setattr(app_ctx.mod.messagebox, "showinfo", lambda *a, **k: None)
 
     app.presets = {
         "alpha": [{"type": "click", "x": 10, "y": 20, "move_before_click": False}],
@@ -98,7 +119,7 @@ def test_deepcopy_preset_isolation(app_ctx, monkeypatch):
     app.click_positions[0]["x"] = 999
     assert app.presets["alpha"][0]["x"] == 10
 
-    app.save_current_preset()
+    assert app.save_current_preset() is True
     assert app.presets["alpha"][0]["x"] == 999
     app.click_positions[0]["x"] = 123
     assert app.presets["alpha"][0]["x"] == 999
@@ -112,13 +133,12 @@ def test_editing_locked_while_busy_and_direct_button_bindings(app_ctx, monkeypat
     assert app.stop_button.cget("command")
 
     class FakeWorker:
-        def __init__(self, actions, interval, on_error=None, on_finish=None):
+        def __init__(self, actions, interval, on_error=None, on_finish=None, **_kw):
             self.actions = actions
             self.interval = interval
             self.on_error = on_error
             self.on_finish = on_finish
             self.alive = True
-            self.stopped = False
 
         def start(self):
             pass
@@ -127,7 +147,6 @@ def test_editing_locked_while_busy_and_direct_button_bindings(app_ctx, monkeypat
             return self.alive
 
         def stop(self):
-            self.stopped = True
             self.alive = False
 
         def join(self, timeout=None):
@@ -142,7 +161,24 @@ def test_editing_locked_while_busy_and_direct_button_bindings(app_ctx, monkeypat
     assert str(app.start_button.cget("state")) == tk.DISABLED
     assert str(app.stop_button.cget("state")) == tk.NORMAL
     assert str(app.listbox.cget("state")) == tk.DISABLED
-    assert str(app.add_pos_button.cget("state")) == tk.DISABLED
+    for widget in (
+        app.add_pos_button,
+        app.pick_pos_button,
+        app.add_key_button,
+        app.add_delay_button,
+        app.move_up_button,
+        app.move_down_button,
+        app.duplicate_button,
+        app.clear_all_button,
+        app.import_preset_button,
+        app.export_preset_button,
+        app.hotkeys_button,
+        app.max_loops_entry,
+        app.start_delay_entry,
+        app.jitter_entry,
+        app.always_on_top_check,
+    ):
+        assert str(widget.cget("state")) == tk.DISABLED
 
     # Calling editing operations while busy must be ignored.
     app.add_current_position()
@@ -165,7 +201,7 @@ def test_worker_error_status_preserved_on_finish(app_ctx, monkeypatch):
     captured = {}
 
     class ErrorWorker:
-        def __init__(self, actions, interval, on_error=None, on_finish=None):
+        def __init__(self, actions, interval, on_error=None, on_finish=None, **_kw):
             captured["on_error"] = on_error
             captured["on_finish"] = on_finish
             self.alive = True
@@ -200,7 +236,7 @@ def test_safe_stop_blocks_overlapping_start_until_thread_exits(app_ctx, monkeypa
     release = threading.Event()
 
     class SlowWorker:
-        def __init__(self, actions, interval, on_error=None, on_finish=None):
+        def __init__(self, actions, interval, on_error=None, on_finish=None, **_kw):
             self.thread = threading.Thread(target=lambda: release.wait(timeout=2.0), daemon=True)
 
         def start(self):
@@ -347,18 +383,29 @@ def test_sorted_preset_selection_on_load_and_delete(app_ctx, monkeypatch):
     assert app.current_preset_var.get() == "mid"
 
 
-def test_keyboard_keys_validation(app_ctx):
+def test_keyboard_keys_validation_and_combos(app_ctx):
     app = app_ctx.app
     assert app._validate_keypress_name("  ENTER ") == ("enter", None)
+    assert app._validate_keypress_name(" CTRL + C ") == ("ctrl+c", None)
     assert app._validate_keypress_name("   ")[0] is None
-    assert app._validate_keypress_name("not_a_real_key")[0] is None
+    assert app._validate_keypress_name("ctrl+")[0] is None
+    assert app._validate_keypress_name("ctrl+not_a_real_key")[0] is None
 
 
-def test_listbox_bbox_right_click_and_unknown_action_fallback(app_ctx, monkeypatch):
+def test_listbox_scrollbar_bbox_right_click_and_unknown_action_fallback(app_ctx, monkeypatch):
     app = app_ctx.app
     root = app_ctx.root
     popups = []
     monkeypatch.setattr(app.context_menu, "tk_popup", lambda x, y: popups.append((x, y)))
+
+    assert app.listbox_scrollbar.cget("command")
+    assert app.listbox.cget("yscrollcommand")
+    menu_labels = [
+        app.context_menu.entrycget(i, "label")
+        for i in range(app.context_menu.index("end") + 1)
+        if app.context_menu.type(i) == "command"
+    ]
+    assert menu_labels == ["Edit", "Duplicate", "Move Up", "Move Down", "Remove"]
 
     app.click_positions = [
         {"type": "click", "x": 10, "y": 20, "move_before_click": True},
@@ -381,11 +428,351 @@ def test_listbox_bbox_right_click_and_unknown_action_fallback(app_ctx, monkeypat
         assert app.listbox.curselection() == (0,)
 
 
+def test_move_duplicate_clear_and_selection_preservation(app_ctx, monkeypatch):
+    app = app_ctx.app
+    app.click_positions = [
+        {"type": "keypress", "key": "a"},
+        {"type": "keypress", "key": "b"},
+        {"type": "keypress", "key": "c"},
+    ]
+    app.update_listbox(select_index=1)
+    assert app.listbox.curselection() == (1,)
+
+    app.move_action_up()
+    assert [a["key"] for a in app.click_positions] == ["b", "a", "c"]
+    assert app.listbox.curselection() == (0,)
+
+    app.move_action_down()
+    assert [a["key"] for a in app.click_positions] == ["a", "b", "c"]
+    assert app.listbox.curselection() == (1,)
+
+    app.duplicate_selected()
+    assert [a["key"] for a in app.click_positions] == ["a", "b", "b", "c"]
+    assert app.listbox.curselection() == (2,)
+    assert app._dirty is True
+
+    monkeypatch.setattr(app_ctx.mod.messagebox, "askyesno", lambda *a, **k: False)
+    app.clear_all_actions()
+    assert len(app.click_positions) == 4
+
+    monkeypatch.setattr(app_ctx.mod.messagebox, "askyesno", lambda *a, **k: True)
+    app.clear_all_actions()
+    assert app.click_positions == []
+
+
+def test_add_delay_keypress_combo_and_rich_edit_dialogs(app_ctx):
+    app = app_ctx.app
+
+    # 1. Add Delay dialog
+    app.add_delay_popup()
+    delay_dlg = app._active_dialog
+    assert delay_dlg is not None
+    entries = _find_widgets(delay_dlg, tk.Entry)
+    entries[0].delete(0, tk.END)
+    entries[0].insert(0, "1.25")
+    buttons = _find_widgets(delay_dlg, tk.Button)
+    buttons[0].invoke()
+    assert app.click_positions[-1] == {"type": "delay", "duration": 1.25}
+    assert app.listbox.get(0) == "Delay: 1.25s"
+
+    # 2. Add Keypress dialog with ttk.Combobox, combo key, and delay_after
+    app.add_keypress_popup()
+    kp_dlg = app._active_dialog
+    combos = _find_widgets(kp_dlg, ttk.Combobox)
+    assert len(combos) == 1
+    assert "enter" in combos[0].cget("values")
+    combos[0].set("ctrl+c")
+    kp_entries = [w for w in _find_widgets(kp_dlg, tk.Entry) if not isinstance(w, ttk.Combobox)]
+    kp_entries[0].insert(0, "0.4")
+    kp_buttons = _find_widgets(kp_dlg, tk.Button)
+    add_btn = next(b for b in kp_buttons if b.cget("text") == "Add")
+    add_btn.invoke()
+    assert app.click_positions[-1] == {"type": "keypress", "key": "ctrl+c", "delay_after": 0.4}
+    assert app.listbox.get(1) == "Key Press: ctrl+c wait=0.4s"
+
+    # 3. Edit Click action with rich fields (button, clicks, hold_duration, delay_after)
+    app.click_positions.insert(0, {"type": "click", "x": 10, "y": 20, "move_before_click": False})
+    app.update_listbox(select_index=0)
+    app.edit_selected()
+    edit_dlg = app._active_dialog
+    edit_combos = _find_widgets(edit_dlg, ttk.Combobox)
+    edit_combos[0].set("right")
+    edit_entries = [w for w in _find_widgets(edit_dlg, tk.Entry) if not isinstance(w, ttk.Combobox)]
+    # edit_entries order: X, Y, Clicks, Hold, Delay after
+    edit_entries[2].delete(0, tk.END)
+    edit_entries[2].insert(0, "2")
+    edit_entries[3].delete(0, tk.END)
+    edit_entries[3].insert(0, "0.15")
+    edit_entries[4].delete(0, tk.END)
+    edit_entries[4].insert(0, "0.5")
+    save_btn = next(b for b in _find_widgets(edit_dlg, tk.Button) if b.cget("text") == "Save")
+    save_btn.invoke()
+
+    assert app.click_positions[0] == {
+        "type": "click",
+        "x": 10,
+        "y": 20,
+        "move_before_click": False,
+        "button": "right",
+        "clicks": 2,
+        "hold_duration": 0.15,
+        "delay_after": 0.5,
+    }
+    assert app.listbox.get(0) == "Click: 10, 20 [right] x2 hold=0.15s wait=0.5s"
+
+
+def test_playback_options_on_action_highlight_and_natural_completion(app_ctx, monkeypatch):
+    app = app_ctx.app
+    root = app_ctx.root
+    captured = {}
+
+    class InspectWorker:
+        def __init__(self, actions, interval, **kwargs):
+            captured["actions"] = actions
+            captured["interval"] = interval
+            captured["kwargs"] = kwargs
+            self.max_loops = kwargs.get("max_loops")
+            self.completed_loops = 0
+            self.alive = True
+
+        def start(self):
+            captured["kwargs"]["on_action"](1)
+            self.completed_loops = 3
+            self.alive = False
+            captured["kwargs"]["on_finish"]()
+
+        def is_alive(self):
+            return self.alive
+
+        def stop(self):
+            self.alive = False
+
+        def join(self, timeout=None):
+            pass
+
+    monkeypatch.setattr(app_ctx.mod, "ClickerThread", InspectWorker)
+
+    app.click_positions = [
+        {"type": "keypress", "key": "a"},
+        {"type": "keypress", "key": "b"},
+    ]
+    app.update_listbox()
+    app.max_loops_var.set("3")
+    app.start_delay_var.set("0.5")
+    app.jitter_var.set("0.1")
+
+    topmost_calls = []
+    monkeypatch.setattr(
+        root,
+        "attributes",
+        lambda *args: topmost_calls.append(args),
+    )
+    app.always_on_top_var.set(True)
+    app.toggle_always_on_top()
+    assert topmost_calls[-1] == ("-topmost", True)
+
+    app.start_clicking()
+    root.update()
+
+    assert captured["kwargs"]["max_loops"] == 3
+    assert captured["kwargs"]["start_delay"] == 0.5
+    assert captured["kwargs"]["jitter"] == 0.1
+    assert app.listbox.curselection() == (1,)
+    assert app.status_label.cget("text") == "Status: Completed (3 loops)"
+
+    # Invalid playback option blocks start
+    app.max_loops_var.set("-2")
+    assert app.get_playback_options() is None
+    app.start_clicking()
+    assert app.status_label.cget("text") == "Status: Error: Invalid playback options."
+
+
+def test_live_cursor_preview_and_pick_countdown(app_ctx, monkeypatch):
+    app = app_ctx.app
+    root = app_ctx.root
+    pg = app_ctx.stubs.pyautogui
+
+    pg.position = lambda: (777, 888)
+    app._update_cursor_preview()
+    assert app.cursor_pos_label.cget("text") == "Cursor: (777, 888)"
+    assert app._cursor_after_id is not None
+
+    # Cancel scheduled pick timer and drive countdown ticks directly
+    app.start_pick_countdown()
+    assert app._pick_after_id is not None
+    assert "3s" in app.status_label.cget("text")
+    root.after_cancel(app._pick_after_id)
+    app._pick_after_id = None
+
+    app._tick_pick_countdown()
+    assert "2s" in app.status_label.cget("text")
+    if app._pick_after_id is not None:
+        root.after_cancel(app._pick_after_id)
+        app._pick_after_id = None
+
+    app._tick_pick_countdown()
+    assert "1s" in app.status_label.cget("text")
+    if app._pick_after_id is not None:
+        root.after_cancel(app._pick_after_id)
+        app._pick_after_id = None
+
+    app._tick_pick_countdown()
+    assert app.click_positions[-1] == {
+        "type": "click",
+        "x": 777,
+        "y": 888,
+        "move_before_click": True,
+    }
+
+
+def test_custom_hotkeys_rebinding_updates_labels_and_rolls_back(app_ctx, monkeypatch):
+    app = app_ctx.app
+    kb = app_ctx.stubs.keyboard
+    calls = app_ctx.stubs.calls
+
+    app.open_hotkeys_dialog()
+    dlg = app._active_dialog
+    entries = _find_widgets(dlg, tk.Entry)
+    entries[0].delete(0, tk.END)
+    entries[0].insert(0, "F9")
+    entries[1].delete(0, tk.END)
+    entries[1].insert(0, "F10")
+    save_btn = next(b for b in _find_widgets(dlg, tk.Button) if b.cget("text") == "Save")
+    save_btn.invoke()
+
+    assert app.toggle_hotkey == "F9"
+    assert app.add_pos_hotkey == "F10"
+    assert "F9" in calls["hotkeys"]
+    assert "F10" in calls["hotkeys"]
+    assert app.start_button.cget("text") == "Start (F9)"
+    assert app.stop_button.cget("text") == "Stop (F9)"
+    assert app.add_pos_button.cget("text") == "Add Pos (F10)"
+
+    # Rollback when add_hotkey fails for the new key
+    orig_add = kb.add_hotkey
+
+    def fail_on_bad(key, cb):
+        if key == "BADKEY":
+            raise ValueError("invalid hotkey")
+        return orig_add(key, cb)
+
+    monkeypatch.setattr(kb, "add_hotkey", fail_on_bad)
+    monkeypatch.setattr(app_ctx.mod.messagebox, "showerror", lambda *a, **k: None)
+
+    app.open_hotkeys_dialog()
+    dlg2 = app._active_dialog
+    entries2 = _find_widgets(dlg2, tk.Entry)
+    entries2[0].delete(0, tk.END)
+    entries2[0].insert(0, "BADKEY")
+    save_btn2 = next(b for b in _find_widgets(dlg2, tk.Button) if b.cget("text") == "Save")
+    save_btn2.invoke()
+
+    assert app.toggle_hotkey == "F9"
+    assert app.add_pos_hotkey == "F10"
+    assert "F9" in calls["hotkeys"]
+
+
+def test_dirty_state_per_preset_settings_and_import_export(app_ctx, tmp_path, monkeypatch):
+    app = app_ctx.app
+    root = app_ctx.root
+    prompts = []
+    infos = []
+
+    monkeypatch.setattr(app_ctx.mod.messagebox, "showinfo", lambda *a, **k: infos.append(a))
+
+    # Clean state: title has no '*', switching presets does not prompt
+    assert app._dirty is False
+    assert not root.title().endswith("*")
+
+    app.presets = {
+        "alpha": [{"type": "keypress", "key": "a"}],
+        "beta": [{"type": "keypress", "key": "b"}],
+    }
+    app.update_preset_menu()
+    app.current_preset_var.set("alpha")
+
+    # Modifying interval/playback or actions sets _dirty=True and adds '*'
+    app.milliseconds_var.set("750")
+    app.max_loops_var.set("4")
+    app.start_delay_var.set("1.5")
+    app.jitter_var.set("0.2")
+    assert app._dirty is True
+    assert root.title().endswith("*")
+
+    # Non-blocking save clears _dirty and saves per-preset settings without showinfo
+    assert app.save_current_preset() is True
+    assert app._dirty is False
+    assert not root.title().endswith("*")
+    assert infos == []
+    saved_settings = preset_manager.load_preset_settings(app_ctx.presets_path)
+    assert saved_settings["alpha"]["milliseconds"] == "750"
+    assert saved_settings["alpha"]["max_loops"] == 4
+    assert saved_settings["alpha"]["start_delay"] == 1.5
+    assert saved_settings["alpha"]["jitter"] == 0.2
+
+    # Switching to beta loads beta's default settings, then switching back restores alpha's
+    app.current_preset_var.set("beta")
+    assert app.milliseconds_var.get() == "300"
+    assert app.max_loops_var.get() == "0"
+    app.current_preset_var.set("alpha")
+    assert app.milliseconds_var.get() == "750"
+    assert app.max_loops_var.get() == "4"
+
+    # When dirty, switching presets prompts askyesnocancel; Cancel aborts switch
+    app.add_current_position()
+    assert app._dirty is True
+    monkeypatch.setattr(
+        app_ctx.mod.messagebox,
+        "askyesnocancel",
+        lambda *a, **k: prompts.append(a) or None,
+    )
+    app.current_preset_var.set("beta")
+    assert len(prompts) == 1
+    assert app.current_preset_var.get() == "alpha"
+
+    # When dirty, on_close(confirm=True) prompts and Cancel aborts close
+    app.on_close(confirm=True)
+    assert len(prompts) == 2
+    assert root.winfo_exists()
+
+    # Discard changes and test Export / Import
+    monkeypatch.setattr(app_ctx.mod.messagebox, "askyesnocancel", lambda *a, **k: False)
+    export_file = tmp_path / "exported_alpha.json"
+    monkeypatch.setattr(
+        app_ctx.mod.filedialog,
+        "asksaveasfilename",
+        lambda **k: str(export_file),
+    )
+    app.export_preset_dialog()
+    assert export_file.exists()
+    exported_payload = json.loads(export_file.read_text(encoding="utf-8"))
+    assert exported_payload["name"] == "alpha"
+
+    import_file = tmp_path / "imported_macro.json"
+    preset_manager.export_preset(
+        import_file,
+        "gamma",
+        [{"type": "delay", "duration": 0.8}],
+        settings={"milliseconds": "150", "max_loops": 2},
+    )
+    monkeypatch.setattr(
+        app_ctx.mod.filedialog,
+        "askopenfilename",
+        lambda **k: str(import_file),
+    )
+    app.import_preset_dialog()
+    assert "gamma" in app.presets
+    assert app.current_preset_var.get() == "gamma"
+    assert app.milliseconds_var.get() == "150"
+    assert app.max_loops_var.get() == "2"
+
+
 def test_on_close_unhooks_hotkeys(app_ctx):
     app = app_ctx.app
     root = app_ctx.root
-    app.on_close()
-    assert app_ctx.stubs.calls["unhook_count"] == 1
+    app.on_close(confirm=False)
+    assert len(app_ctx.stubs.calls["removed_hotkeys"]) == 2
+    assert app_ctx.stubs.calls["hotkeys"] == {}
     try:
         exists = bool(root.winfo_exists())
     except tk.TclError:

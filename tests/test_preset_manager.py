@@ -213,3 +213,175 @@ def test_save_write_error_cleans_temp_file_and_preserves_existing(tmp_path, monk
     assert json.loads(target.read_text(encoding="utf-8")) == original
     leftover_tmps = list(Path(tmp_path).glob(".presets_*.tmp"))
     assert leftover_tmps == []
+
+
+def test_extended_click_keypress_and_delay_actions_round_trip(tmp_path):
+    target = tmp_path / "presets.json"
+    data = {
+        "extended": [
+            # Default optional values should be omitted on normalization
+            {
+                "type": "click",
+                "x": 10,
+                "y": 20,
+                "move_before_click": False,
+                "button": "left",
+                "clicks": 1,
+                "hold_duration": 0.0,
+                "delay_after": None,
+            },
+            # Non-default optional values should be preserved
+            {
+                "type": "click",
+                "x": 30,
+                "y": 40,
+                "move_before_click": True,
+                "button": "right",
+                "clicks": 2,
+                "hold_duration": 0.25,
+                "delay_after": 0.5,
+            },
+            {"type": "keypress", "key": "ctrl + shift + s", "delay_after": 0.1},
+            {"type": "delay", "duration": 2},
+        ]
+    }
+    preset_manager.save_presets(data, presets_file=target)
+    loaded = preset_manager.load_presets(presets_file=target)
+    assert loaded == {
+        "extended": [
+            {"type": "click", "x": 10, "y": 20, "move_before_click": False},
+            {
+                "type": "click",
+                "x": 30,
+                "y": 40,
+                "move_before_click": True,
+                "button": "right",
+                "clicks": 2,
+                "hold_duration": 0.25,
+                "delay_after": 0.5,
+            },
+            {"type": "keypress", "key": "ctrl+shift+s", "delay_after": 0.1},
+            {"type": "delay", "duration": 2.0},
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    "bad_action",
+    [
+        {"type": "click", "x": 1, "y": 2, "button": "side"},
+        {"type": "click", "x": 1, "y": 2, "clicks": 0},
+        {"type": "click", "x": 1, "y": 2, "clicks": 11},
+        {"type": "click", "x": 1, "y": 2, "clicks": True},
+        {"type": "click", "x": 1, "y": 2, "clicks": 1.5},
+        {"type": "click", "x": 1, "y": 2, "hold_duration": -0.1},
+        {"type": "click", "x": 1, "y": 2, "hold_duration": True},
+        {"type": "click", "x": 1, "y": 2, "hold_duration": float("nan")},
+        {"type": "click", "x": 1, "y": 2, "delay_after": -1},
+        {"type": "click", "x": 1, "y": 2, "delay_after": float("inf")},
+        {"type": "keypress", "key": "ctrl+"},
+        {"type": "keypress", "key": "+c"},
+        {"type": "keypress", "key": "ctrl++c"},
+        {"type": "keypress", "key": "a", "delay_after": -0.5},
+        {"type": "delay", "duration": 0},
+        {"type": "delay", "duration": -1},
+        {"type": "delay", "duration": True},
+        {"type": "delay", "duration": float("nan")},
+        {"type": "delay", "duration": float("inf")},
+    ],
+)
+def test_save_presets_rejects_invalid_extended_actions(tmp_path, bad_action):
+    target = tmp_path / "presets.json"
+    with pytest.raises(ValueError):
+        preset_manager.save_presets({"default": [bad_action]}, presets_file=target)
+
+
+def test_preset_settings_persistence_and_sanitization(tmp_path, monkeypatch):
+    presets_path = tmp_path / "app" / "presets.json"
+    monkeypatch.setattr(preset_manager, "PRESETS_FILE", str(presets_path))
+
+    assert preset_manager.get_settings_path() == os.path.join(
+        str(tmp_path / "app"), "preset_settings.json"
+    )
+    assert preset_manager.load_preset_settings() == {}
+
+    settings = {
+        "default": {
+            "hours": "0",
+            "mins": "1",
+            "secs": "2",
+            "milliseconds": "500",
+            "max_loops": 5,
+            "start_delay": 1.5,
+            "jitter": 0.05,
+        }
+    }
+    preset_manager.save_preset_settings(settings)
+    assert preset_manager.load_preset_settings() == settings
+
+    # Corrupt settings JSON returns {} safely
+    settings_file = Path(preset_manager.get_settings_path())
+    settings_file.write_text("{bad json", encoding="utf-8")
+    assert preset_manager.load_preset_settings() == {}
+
+    # Partially invalid fields are sanitized on load
+    settings_file.write_text(
+        json.dumps(
+            {
+                "": {"max_loops": 1},
+                "bad": "not_a_dict",
+                "good": {
+                    "hours": "-1",
+                    "mins": "2",
+                    "milliseconds": "nan",
+                    "max_loops": True,
+                    "start_delay": -5,
+                    "jitter": 0.2,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert preset_manager.load_preset_settings() == {
+        "good": {"mins": "2", "jitter": 0.2}
+    }
+
+    with pytest.raises(ValueError):
+        preset_manager.save_preset_settings({"default": {"max_loops": -1}})
+    with pytest.raises(ValueError):
+        preset_manager.save_preset_settings({"default": {"hours": "nan"}})
+    with pytest.raises(ValueError):
+        preset_manager.save_preset_settings({"default": {"unknown_key": 1}})
+
+
+def test_export_and_import_preset_round_trip_and_plain_list(tmp_path):
+    export_file = tmp_path / "my_preset.json"
+    actions = [
+        {"type": "click", "x": 10, "y": 20, "move_before_click": True, "button": "middle"},
+        {"type": "delay", "duration": 0.5},
+    ]
+    settings = {"milliseconds": "250", "max_loops": 3}
+
+    preset_manager.export_preset(export_file, "combat", actions, settings=settings)
+    name, loaded_actions, loaded_settings = preset_manager.import_preset(export_file)
+    assert name == "combat"
+    assert loaded_actions == actions
+    assert loaded_settings == settings
+
+    # Plain action list fallback uses filename stem
+    plain_file = tmp_path / "plain_macro.json"
+    plain_file.write_text(json.dumps([{"type": "keypress", "key": "f8"}]), encoding="utf-8")
+    p_name, p_actions, p_settings = preset_manager.import_preset(plain_file)
+    assert p_name == "plain_macro"
+    assert p_actions == [{"type": "keypress", "key": "f8"}]
+    assert p_settings is None
+
+    # Invalid JSON / schema raises ValueError; missing file raises OSError
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text("{not valid", encoding="utf-8")
+    with pytest.raises(ValueError):
+        preset_manager.import_preset(bad_file)
+
+    with pytest.raises(OSError):
+        preset_manager.import_preset(tmp_path / "does_not_exist.json")
+

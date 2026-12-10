@@ -29,9 +29,17 @@ class ClickerThread(threading.Thread):
         self._stop_event = threading.Event()
 
     def move_slightly(self, x, y):
-        """Moves to a position and wiggles slightly to register as a 'real' move."""
-        pydirectinput.moveTo(x, y)
-        pydirectinput.moveRel(1, 0)
+        """Moves to (x, y) via virtual desktop coords and wiggles without leaving an offset."""
+        pyautogui.moveTo(x, y, duration=self.move_duration)
+        dx = 1
+        try:
+            screen_width, _ = pyautogui.size()
+            if x >= screen_width - 1:
+                dx = -1
+        except Exception:
+            dx = 1
+        pydirectinput.moveRel(dx, 0)
+        pydirectinput.moveRel(-dx, 0)
 
     def run(self):
         """The main click loop. Runs until the stop_event is set."""
@@ -39,6 +47,9 @@ class ClickerThread(threading.Thread):
         try:
             if not self.actions:
                 return
+
+            pyautogui.PAUSE = 0
+            pydirectinput.PAUSE = 0
 
             next_time = time.perf_counter()
             while not self._stop_event.is_set():
@@ -68,9 +79,12 @@ class ClickerThread(threading.Thread):
                             break
                         pyautogui.press(action["key"])
 
-                    # Calculate sleep time
+                    # Calculate sleep time and clamp next_time to prevent burst catch-up
                     next_time += self.interval
-                    sleep_time = next_time - time.perf_counter()
+                    now = time.perf_counter()
+                    if next_time < now:
+                        next_time = now
+                    sleep_time = next_time - now
 
                     if sleep_time > 0:
                         self._stop_event.wait(sleep_time)

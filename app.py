@@ -1,6 +1,8 @@
 import copy
 import ctypes
+import logging
 import math
+import os
 import sys
 import tkinter as tk
 from tkinter import messagebox, simpledialog
@@ -10,6 +12,67 @@ import pyautogui
 # Import our separated modules
 import preset_manager
 from clicker_core import ClickerThread
+
+logger = logging.getLogger("AutoClicker")
+
+
+def get_log_file_path():
+    """Return the default OS-appropriate path for windowed crash logs."""
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            return os.path.join(appdata, "AutoClicker", "autoclicker.log")
+    return os.path.join(os.path.expanduser("~"), ".auto_clicker", "autoclicker.log")
+
+
+def _log_uncaught_exception(exc_type, exc_value, exc_traceback):
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+    logger.critical(
+        "Uncaught exception",
+        exc_info=(exc_type, exc_value, exc_traceback),
+    )
+
+
+def configure_logging(log_file=None):
+    """Configure UTF-8 file logging and global exception hook, returning the log path."""
+    target_path = get_log_file_path() if log_file is None else os.fspath(log_file)
+    resolved_path = os.path.abspath(target_path)
+    parent_dir = os.path.dirname(resolved_path)
+    os.makedirs(parent_dir, exist_ok=True)
+
+    logger.setLevel(logging.INFO)
+    existing_same = False
+    for handler in list(logger.handlers):
+        if isinstance(handler, logging.FileHandler):
+            if os.path.abspath(handler.baseFilename) == resolved_path:
+                existing_same = True
+            else:
+                logger.removeHandler(handler)
+                handler.close()
+
+    if not existing_same:
+        file_handler = logging.FileHandler(resolved_path, encoding="utf-8")
+        file_handler.setLevel(logging.INFO)
+        file_handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        )
+        logger.addHandler(file_handler)
+
+    sys.excepthook = _log_uncaught_exception
+    return resolved_path
+
+
+def install_tk_exception_hook(root):
+    """Install a Tkinter callback exception handler that logs uncaught UI errors."""
+    def report_callback_exception(exc_type, exc_value, exc_traceback):
+        logger.error(
+            "Tkinter callback exception",
+            exc_info=(exc_type, exc_value, exc_traceback),
+        )
+
+    root.report_callback_exception = report_callback_exception
 
 
 def enable_dpi_awareness():
@@ -556,6 +619,7 @@ class AutoClickerApp:
     def _on_worker_error(self, thread, exc):
         if thread is not self.clicker_thread and thread is not self._stopping_thread:
             return
+        logger.error("Clicker worker error: %s", exc, exc_info=exc)
         self._worker_error = f"Error: {exc}"
         self.update_status(self._worker_error)
 
@@ -685,7 +749,9 @@ class AutoClickerApp:
 
 
 if __name__ == "__main__":
+    configure_logging()
     enable_dpi_awareness()
     root = tk.Tk()
+    install_tk_exception_hook(root)
     app = AutoClickerApp(root)
     root.mainloop()

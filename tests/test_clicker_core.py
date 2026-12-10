@@ -322,3 +322,72 @@ def test_keypress_combo_and_delay_action_and_delay_after_jitter(input_stubs, mon
     # delay_after=0.2 + (-0.5) clamped to 0.0 -> no interval wait; only delay action 0.75s
     assert waits == [0.75]
 
+
+def test_injected_input_driver_clock_and_action_dataclasses():
+    from clicker_core import ClickerThread
+    from models import ClickAction, DelayAction, KeyPressAction
+
+    class FakeDriver:
+        def __init__(self):
+            self.events = []
+
+        def configure_pauses(self):
+            self.events.append(("configure_pauses",))
+
+        def move_to(self, x, y, duration=0.0):
+            self.events.append(("move_to", x, y, duration))
+
+        def screen_size(self):
+            return (1920, 1080)
+
+        def move_rel(self, dx, dy):
+            self.events.append(("move_rel", dx, dy))
+
+        def mouse_down(self, button="left"):
+            self.events.append(("mouse_down", button))
+
+        def mouse_up(self, button="left"):
+            self.events.append(("mouse_up", button))
+
+        def press_key(self, key):
+            self.events.append(("press_key", key))
+
+        def hotkey(self, *keys):
+            self.events.append(("hotkey", keys))
+
+    driver = FakeDriver()
+    clock_ticks = iter([100.0, 100.0, 100.12, 100.5])
+    waits = []
+    seen_actions = []
+
+    thread = ClickerThread(
+        [
+            ClickAction(x=1919, y=50, move_before_click=True, button="middle", clicks=1),
+            KeyPressAction(key="ctrl+a"),
+            DelayAction(duration=0.25),
+        ],
+        interval=0.1,
+        max_loops=1,
+        jitter=0.05,
+        on_action=seen_actions.append,
+        input_driver=driver,
+        clock=lambda: next(clock_ticks),
+        rand_uniform=lambda _a, _b: 0.02,
+    )
+    thread._stop_event.wait = lambda t: waits.append(round(t, 4)) or False
+    thread.run()
+
+    assert seen_actions == [0, 1, 2]
+    assert thread.completed_loops == 1
+    assert driver.events == [
+        ("configure_pauses",),
+        ("move_to", 1919, 50, 0.0),
+        ("move_rel", -1, 0),
+        ("move_rel", 1, 0),
+        ("mouse_down", "middle"),
+        ("mouse_up", "middle"),
+        ("hotkey", ("ctrl", "a")),
+    ]
+    assert waits == [0.12, 0.12, 0.25]
+
+

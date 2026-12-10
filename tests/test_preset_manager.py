@@ -385,3 +385,43 @@ def test_export_and_import_preset_round_trip_and_plain_list(tmp_path):
     with pytest.raises(OSError):
         preset_manager.import_preset(tmp_path / "does_not_exist.json")
 
+
+def test_preset_store_isolation_and_full_lifecycle(tmp_path):
+    store_a = preset_manager.PresetStore(tmp_path / "dir_a" / "presets.json")
+    store_b = preset_manager.PresetStore(tmp_path / "dir_b" / "presets.json")
+
+    assert store_a.settings_path.endswith(os.path.join("dir_a", "preset_settings.json"))
+    assert store_b.settings_path.endswith(os.path.join("dir_b", "preset_settings.json"))
+
+    store_a.save_presets({"alpha": [{"type": "keypress", "key": "enter"}]})
+    store_a.save_preset_settings({"alpha": {"milliseconds": "200", "max_loops": 2}})
+
+    assert store_a.load_presets() == {"alpha": [{"type": "keypress", "key": "enter"}]}
+    assert store_a.last_load_warning is None
+    assert store_a.load_preset_settings() == {"alpha": {"milliseconds": "200", "max_loops": 2}}
+
+    # store_b remains completely isolated
+    assert store_b.load_presets() == {"default": []}
+    assert store_b.load_preset_settings() == {}
+
+    # Corrupt store_b file records warning on store_b only
+    Path(store_b.presets_path).parent.mkdir(parents=True, exist_ok=True)
+    Path(store_b.presets_path).write_text("{corrupt", encoding="utf-8")
+    assert store_b.load_presets() == {"default": []}
+    assert store_b.last_load_warning is not None
+    assert store_a.last_load_warning is None
+
+    # Export / import via store_a
+    export_file = tmp_path / "exported.json"
+    store_a.export_preset(
+        export_file,
+        "alpha",
+        [{"type": "delay", "duration": 0.5}],
+        settings={"max_loops": 3},
+    )
+    name, actions, settings = store_a.import_preset(export_file)
+    assert name == "alpha"
+    assert actions == [{"type": "delay", "duration": 0.5}]
+    assert settings == {"max_loops": 3}
+
+

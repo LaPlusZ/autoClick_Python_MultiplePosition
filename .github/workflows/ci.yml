@@ -23,7 +23,7 @@ jobs:
         run: python -m pip install pytest ruff
 
       - name: Byte-compile Python modules
-        run: python -m py_compile app.py clicker_core.py preset_manager.py
+        run: python -m py_compile app.py clicker_core.py controller.py dialogs.py models.py preset_manager.py
 
       - name: Run Ruff syntax and undefined-name checks
         run: ruff check --select E9,F63,F7,F82 .

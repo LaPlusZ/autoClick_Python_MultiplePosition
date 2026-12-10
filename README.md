@@ -26,6 +26,16 @@ A Windows GUI auto-clicker built with Python and Tkinter. Record a sequence of m
 * **DPI Scaling & Multi-Monitor Coordinates:** The app calls `enable_dpi_awareness()` on startup before creating the Tkinter window so coordinates align across scaled displays, and `pyautogui.moveTo` supports virtual-desktop coordinates (including secondary or negative-coordinate monitors).
 * **PyAutoGUI Corner Fail-Safe:** `pyautogui.FAILSAFE` is enabled by default. Moving the cursor to the top-left screen corner `(0, 0)` during `pyautogui` calls raises `FailSafeException`, safely stopping playback and releasing any held mouse button.
 
+## Project Structure
+
+* [app.py](app.py) — Tkinter main window (`AutoClickerApp`), hotkeys, live cursor/picker UI, and windowed crash logging.
+* [controller.py](controller.py) — Headless UI-independent validation/parsing helpers, action-list reordering, and `AutoClickerController` state management.
+* [dialogs.py](dialogs.py) — Modal `tk.Toplevel` dialog classes (`BaseModalDialog`, `AddKeyPressDialog`, `AddDelayDialog`, `EditActionDialog`, `HotkeysDialog`).
+* [models.py](models.py) — Typed action and settings dataclasses (`ClickAction`, `KeyPressAction`, `DelayAction`, `PresetSettings`), validation, and label formatting.
+* [clicker_core.py](clicker_core.py) — `InputDriver` abstraction (`SystemInputDriver`) and `ClickerThread` background execution loop with handler dispatch.
+* [preset_manager.py](preset_manager.py) — `PresetStore` and atomic UTF-8 JSON persistence, migration, corruption backups, and import/export helpers.
+* [tests/](tests/) — `pytest` unit test suite covering models, controller, preset storage, clicker core, and Tkinter UI behavior.
+
 ## Requirements
 
 * **OS:** Windows 10 / 11

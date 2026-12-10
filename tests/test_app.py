@@ -825,3 +825,80 @@ def test_logging_paths_and_configure_logging(app_ctx, tmp_path, monkeypatch):
             if isinstance(h, logging.FileHandler):
                 app_mod.logger.removeHandler(h)
                 h.close()
+
+
+def test_ttk_combobox_preset_menu_and_dependency_injection(input_stubs, tmp_path, monkeypatch):
+    import app as app_mod
+
+    app_mod = importlib.reload(app_mod)
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Tkinter display unavailable: {exc}")
+
+    root.withdraw()
+    fake_hotkeys = {}
+    removed = []
+
+    class FakeHotkeyBackend:
+        def add_hotkey(self, key, cb):
+            fake_hotkeys[key] = cb
+            return key
+
+        def remove_hotkey(self, handle):
+            removed.append(handle)
+            fake_hotkeys.pop(handle, None)
+
+        def unhook_all_hotkeys(self):
+            fake_hotkeys.clear()
+
+    store = preset_manager.PresetStore(tmp_path / "injected" / "presets.json")
+    store.save_presets(
+        {
+            "zeta": [{"type": "keypress", "key": "a"}],
+            "alpha": [{"type": "keypress", "key": "b"}],
+        }
+    )
+
+    try:
+        # 1. auto_register_hotkeys=False, auto_load_presets=False skips startup I/O/hotkeys
+        app_no_init = app_mod.AutoClickerApp(
+            root,
+            hotkey_backend=FakeHotkeyBackend(),
+            preset_store=store,
+            auto_register_hotkeys=False,
+            auto_load_presets=False,
+        )
+        assert isinstance(app_no_init.preset_menu, ttk.Combobox)
+        assert fake_hotkeys == {}
+        assert app_no_init.presets == {}
+        app_no_init._cursor_after_id and root.after_cancel(app_no_init._cursor_after_id)
+        app_no_init._cursor_after_id = None
+        for child in list(root.winfo_children()):
+            child.destroy()
+
+        # 2. Full injection with auto init uses injected store and hotkey backend
+        app = app_mod.AutoClickerApp(
+            root,
+            hotkey_backend=FakeHotkeyBackend(),
+            preset_store=store,
+        )
+        assert isinstance(app.preset_menu, ttk.Combobox)
+        assert tuple(app.preset_menu.cget("values")) == ("alpha", "zeta")
+        assert str(app.preset_menu.cget("state")) == "readonly"
+        assert set(fake_hotkeys.keys()) == {"F6", "F8"}
+
+        app._set_editing_enabled(False)
+        assert str(app.preset_menu.cget("state")) == tk.DISABLED
+        app._set_editing_enabled(True)
+        assert str(app.preset_menu.cget("state")) == "readonly"
+
+        app.on_close(confirm=False)
+        assert removed == ["F6", "F8"]
+    finally:
+        try:
+            if root.winfo_exists():
+                root.destroy()
+        except tk.TclError:
+            pass
+
